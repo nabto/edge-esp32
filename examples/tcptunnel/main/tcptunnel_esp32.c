@@ -9,6 +9,7 @@
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include "nabto_esp32_example.h"
+#include "device_config.h"
 #include "nabto_esp32_iam.h"
 #include "tcptunnel_iam.h"
 #include "device_event_handler.h"
@@ -122,7 +123,7 @@ void app_main(void)
 
     ESP_LOGI(TAG, "Started nabto device with fingerprint %s", fingerprint);
     nabto_device_string_free(fingerprint);
-    ESP_LOGI(TAG, "Pairring string:%s", tcptunnel_iam_create_pairing_string(&iam.iam, CONFIG_EXAMPLE_NABTO_PRODUCT_ID,CONFIG_EXAMPLE_NABTO_DEVICE_ID));
+    ESP_LOGI(TAG, "Pairring string:%s", tcptunnel_iam_create_pairing_string(&iam.iam, device_config_get()->productId, device_config_get()->deviceId));
 
     struct device_event_handler eh;
     device_event_handler_init(&eh, dev);

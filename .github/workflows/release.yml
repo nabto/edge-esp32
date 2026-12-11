@@ -1,0 +1,119 @@
+name: Release firmware
+
+# Builds ready to flash firmware for the examples. On a published release
+# the firmware is attached to the release and the browser flasher on GitHub
+# Pages is updated. Run it manually to get the firmware as workflow artifacts
+# without publishing anything.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FIRMWARE_VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || format('dev-{0}', github.sha) }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v5.0
+    strategy:
+      matrix:
+        example: [thermostat, simple_coap, tcptunnel]
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          submodules: 'recursive'
+          fetch-depth: 0
+
+      - name: Build ${{ matrix.example }}
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          . $IDF_PATH/export.sh
+          cd examples/${{ matrix.example }}
+          idf.py build
+
+      - name: Merge into one image
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          mkdir -p dist
+          cd examples/${{ matrix.example }}/build
+          esptool.py --chip esp32 merge_bin \
+            -o "$GITHUB_WORKSPACE/dist/${{ matrix.example }}-esp32-${FIRMWARE_VERSION}.bin" \
+            @flash_args
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.example }}
+          path: dist/*.bin
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: dist
+          merge-multiple: true
+
+      - name: Attach firmware to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$FIRMWARE_VERSION" dist/*.bin --repo "$GITHUB_REPOSITORY" --clobber
+
+  pages:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: site
+          merge-multiple: true
+
+      # The binaries are served from Pages, since the browser flasher cannot
+      # download release assets (they are not served with CORS headers).
+      - name: Assemble the browser flasher
+        run: |
+          cp docs/flasher/index.html site/
+          for example in thermostat simple_coap tcptunnel; do
+            bin="${example}-esp32-${FIRMWARE_VERSION}.bin"
+            test -f "site/$bin"
+            jq -n --arg name "Nabto Edge ESP32 $example" --arg version "$FIRMWARE_VERSION" --arg path "$bin" \
+              '{name: $name, version: $version, new_install_prompt_erase: true,
+                builds: [{chipFamily: "ESP32", parts: [{path: $path, offset: 0}]}]}' \
+              > "site/manifest-${example}.json"
+          done
+          sed -i "s/@FIRMWARE_VERSION@/${FIRMWARE_VERSION}/g" site/index.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
