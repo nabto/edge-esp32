@@ -47,6 +47,7 @@
 // Nabto stuff
 #include <nabto/nabto_device.h>
 #include "nabto_esp32_example.h"
+#include "device_config.h"
 #include "nabto_esp32_iam.h"
 #include "edgecam_iam.h"
 #include "device_event_handler.h"
@@ -149,7 +150,7 @@ void app_main(void)
     ESP_LOGI(TAG, "Started nabto device with fingerprint %s", fingerprint);
     nabto_device_string_free(fingerprint);
 
-    ESP_LOGI(TAG, "Pairring string: p=%s,d=%s,pwd=%s,sct=%s", CONFIG_EXAMPLE_NABTO_PRODUCT_ID,CONFIG_EXAMPLE_NABTO_DEVICE_ID, CONFIG_EXAMPLE_PAIRPASS, sct);
+    ESP_LOGI(TAG, "Pairring string: p=%s,d=%s,pwd=%s,sct=%s", device_config_get()->productId, device_config_get()->deviceId, CONFIG_EXAMPLE_PAIRPASS, sct);
 
     
     struct device_event_handler eh;

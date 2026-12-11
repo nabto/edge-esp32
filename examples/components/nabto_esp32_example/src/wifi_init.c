@@ -95,8 +95,11 @@ void wifi_init_sta(void)
             //.sae_pwe_h2e = WPA3_SAE_PWE_BOTH,
         },
     };
-    strlcpy((char*)wifi_config.sta.ssid, config->wifiSsid, sizeof(wifi_config.sta.ssid));
-    strlcpy((char*)wifi_config.sta.password, config->wifiPassword, sizeof(wifi_config.sta.password));
+    // The IDF fields hold a 32 byte SSID and a 64 character password without
+    // a terminator when they are full, so copy the bytes rather than a C
+    // string. wifi_config is zero initialized, which terminates shorter values.
+    memcpy(wifi_config.sta.ssid, config->wifiSsid, strnlen(config->wifiSsid, sizeof(wifi_config.sta.ssid)));
+    memcpy(wifi_config.sta.password, config->wifiPassword, strnlen(config->wifiPassword, sizeof(wifi_config.sta.password)));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA) );
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config) );
     ESP_ERROR_CHECK(esp_wifi_start() );
