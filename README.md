@@ -4,6 +4,42 @@ This repository includes examples of how to make a Nabto Edge integration using 
 
 For more information about using the Nabto Edge Embedded SDK with ESP32, read our [ESP32 Platform Guide](https://docs.nabto.com/developer/platforms/embedded/esp32.html). For a general introduction to Nabto Edge, please see https://docs.nabto.com.
 
+## Flash a prebuilt release
+
+Every [release](https://github.com/nabto/edge-esp32/releases) has ready to
+flash firmware for the thermostat, simple_coap and tcptunnel examples on the
+ESP32. You don't need ESP-IDF for these.
+
+* **From the browser:** open https://nabto.github.io/edge-esp32/ in Chrome or
+  Edge, connect the board with USB and press **Connect**.
+* **With esptool:** download `<example>-esp32-<version>.bin` from the release
+  and run `esptool.py --chip esp32 write_flash 0x0 <example>-esp32-<version>.bin`.
+
+The tcptunnel firmware needs a board with PSRAM, for example ESP32-WROVER.
+
+### Configure the device
+
+The firmware is configured from its serial console. Open **Logs & Console** in
+the browser flasher, or any serial monitor at 115200 baud, for example
+`python -m serial.tools.miniterm <port> 115200`.
+
+1. On first boot the device generates a private key and prints its
+   **fingerprint**. Run `show` to print it again.
+2. Set the WiFi network: `wifi "My network" my-password`. Leave out the
+   password for an open network. The device restarts.
+3. In the [Nabto Cloud Console](https://console.cloud.nabto.com), create a
+   device in your product and register the fingerprint for it.
+4. Set the ids: `nabto pr-xxxxxxxx de-xxxxxxxx`. The device restarts and logs
+   `Attached to the basestation` when it is online.
+
+`reset` erases the configuration and the private key, and `help` lists all
+commands. The configuration is stored in NVS, so it survives restarts and
+firmware updates which don't erase the flash.
+
+The examples built from source use the same console. Values set in
+`idf.py menuconfig` under `Example Configuration` are used when nothing has
+been set from the console.
+
 ## Logging in examples
 
 Each component uses its own log module. The Nabto Embedded SDK core logs are mapped to ESP logs with the Nabto `trace` level mapped to the ESP `verbose` level.
@@ -28,18 +64,21 @@ https://docs.espressif.com/projects/esp-idf/en/latest/esp32/get-started/ it's
 also a good idea to have basic knowledge about ESP-IDF and their tools.
 
 
-For the demos we need the [Edge Key
-Tool](https://github.com/nabto/edge-key-tool) and we need access to the [Nabto
-Cloud Console](https://console.cloud.nabto.com)
+For the demos we need access to the [Nabto Cloud
+Console](https://console.cloud.nabto.com). The [Edge Key
+Tool](https://github.com/nabto/edge-key-tool) is optional, see below.
 
 Goto the folder examples/thermostat
 
 First we need to configure the example. We need to configure the product_id,
 device_id, wifi network and wifi password. start the configuration utility by
 running `idf.py menuconfig` goto `Example Configuration`. The product_id and
-device_id is created on the Nabto Cloud Console https://console.cloud.nabto.com
-and the private_key is created using the Edge Key Tool, the fingerprint from the
-Edge Key Tool should be inserted into the device in the console.
+device_id is created on the Nabto Cloud Console https://console.cloud.nabto.com.
+The private_key can be created using the Edge Key Tool, the fingerprint from the
+Edge Key Tool should then be inserted into the device in the console. If the
+private_key is left empty, the device generates a key on first boot and prints
+its fingerprint. Instead of menuconfig you can also configure the device from
+the serial console, see [Configure the device](#configure-the-device).
 
 When the example has been configured the code is built with `idf.py build` and
 flashed to the esp32 using `idf.py flash` once the code has been flashed see the
