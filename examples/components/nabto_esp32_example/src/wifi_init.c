@@ -12,13 +12,12 @@
 #include "lwip/sys.h"
 
 #include "nabto_esp32_example.h"
+#include "device_config.h"
 
-/* The examples use WiFi configuration that you can set via project configuration menu
-   If you'd rather not, just change the below entries to strings with
-   the config you want - ie #define EXAMPLE_WIFI_SSID "mywifissid"
+/* The WiFi network is set with the "wifi" command in the serial console, or
+   in menuconfig (EXAMPLE_WIFI_SSID / EXAMPLE_WIFI_PASSWORD), see
+   device_config.h.
 */
-#define EXAMPLE_ESP_WIFI_SSID      CONFIG_EXAMPLE_WIFI_SSID
-#define EXAMPLE_ESP_WIFI_PASS      CONFIG_EXAMPLE_WIFI_PASSWORD
 #define EXAMPLE_ESP_MAXIMUM_RETRY  5
 
 
@@ -84,10 +83,9 @@ void wifi_init_sta(void)
                                                         NULL,
                                                         &instance_got_ip));
 
+    const struct device_config* config = device_config_get();
     wifi_config_t wifi_config = {
         .sta = {
-            .ssid = EXAMPLE_ESP_WIFI_SSID,
-            .password = EXAMPLE_ESP_WIFI_PASS,
             /* Authmode threshold resets to WPA2 as default if password matches WPA2 standards (pasword len => 8).
              * If you want to connect the device to deprecated WEP/WPA networks, Please set the threshold value
              * to WIFI_AUTH_WEP/WIFI_AUTH_WPA_PSK and set the password with length and format matching to
@@ -97,6 +95,11 @@ void wifi_init_sta(void)
             //.sae_pwe_h2e = WPA3_SAE_PWE_BOTH,
         },
     };
+    // The IDF fields hold a 32 byte SSID and a 64 character password without
+    // a terminator when they are full, so copy the bytes rather than a C
+    // string. wifi_config is zero initialized, which terminates shorter values.
+    memcpy(wifi_config.sta.ssid, config->wifiSsid, strnlen(config->wifiSsid, sizeof(wifi_config.sta.ssid)));
+    memcpy(wifi_config.sta.password, config->wifiPassword, strnlen(config->wifiPassword, sizeof(wifi_config.sta.password)));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA) );
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config) );
     ESP_ERROR_CHECK(esp_wifi_start() );
@@ -114,11 +117,10 @@ void wifi_init_sta(void)
     /* xEventGroupWaitBits() returns the bits before the call returned, hence we can test which event actually
      * happened. */
     if (bits & WIFI_CONNECTED_BIT) {
-        ESP_LOGI(TAG, "connected to ap SSID:%s password:%s",
-                 EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
+        ESP_LOGI(TAG, "connected to ap SSID:%s", config->wifiSsid);
     } else if (bits & WIFI_FAIL_BIT) {
-        ESP_LOGI(TAG, "Failed to connect to SSID:%s, password:%s",
-                 EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
+        ESP_LOGE(TAG, "Failed to connect to SSID:%s. Use the 'wifi <ssid> [password]' command in the serial console to change the WiFi network.",
+                 config->wifiSsid);
     } else {
         ESP_LOGE(TAG, "UNEXPECTED EVENT");
     }
@@ -126,6 +128,7 @@ void wifi_init_sta(void)
 
 void nabto_esp32_example_init_wifi()
 {
+    device_config_init();
     ESP_LOGI(TAG, "ESP_WIFI_MODE_STA");
     wifi_init_sta();
 

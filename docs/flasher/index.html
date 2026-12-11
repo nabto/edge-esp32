@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nabto Edge ESP32 firmware flasher</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1d1d1f; }
+    h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+    .version { color: #666; margin-top: 0; }
+    .example { border: 1px solid #ddd; border-radius: 8px; padding: 1rem 1.2rem; margin: 1rem 0; }
+    .example h2 { font-size: 1.15rem; margin: 0 0 0.3rem; }
+    .example p { margin: 0 0 0.8rem; }
+    code, pre { background: #f4f4f6; border-radius: 4px; }
+    code { padding: 0.1rem 0.3rem; }
+    pre { padding: 0.8rem; overflow-x: auto; }
+    .note { background: #fff6e0; border-radius: 6px; padding: 0.6rem 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>Nabto Edge ESP32 firmware flasher</h1>
+  <p class="version">Firmware version @FIRMWARE_VERSION@</p>
+
+  <p>Connect an ESP32 board with USB and press <b>Connect</b> under the example you want.
+  This needs Chrome or Edge on a desktop computer.</p>
+
+  <p class="note">If the buttons say your browser is not supported, it lacks Web Serial.
+  Download the firmware from the GitHub release and flash it with
+  <code>esptool.py --chip esp32 write_flash 0x0 &lt;file&gt;.bin</code> instead.</p>
+
+  <div class="example">
+    <h2>Thermostat</h2>
+    <p>A thermostat device which can be controlled from the Nabto Edge Thermostat app.</p>
+    <esp-web-install-button manifest="manifest-thermostat.json"></esp-web-install-button>
+  </div>
+
+  <div class="example">
+    <h2>Simple CoAP</h2>
+    <p>A minimal device with a single CoAP endpoint.</p>
+    <esp-web-install-button manifest="manifest-simple_coap.json"></esp-web-install-button>
+  </div>
+
+  <div class="example">
+    <h2>TCP tunnel</h2>
+    <p>A device which offers TCP tunnels to services on it. Needs a board with PSRAM, for example ESP32-WROVER.</p>
+    <esp-web-install-button manifest="manifest-tcptunnel.json"></esp-web-install-button>
+  </div>
+
+  <h2>After flashing</h2>
+  <p>The device is configured from its serial console. Choose <b>Logs &amp; Console</b> in the
+  flasher dialog, or open any serial monitor at 115200 baud, and type:</p>
+  <pre>wifi "My WiFi network" my-wifi-password</pre>
+  <p>The device restarts and prints its <b>fingerprint</b>. In the
+  <a href="https://console.cloud.nabto.com">Nabto Cloud Console</a>, create a device in your product,
+  register the fingerprint for it, and then type:</p>
+  <pre>nabto pr-xxxxxxxx de-xxxxxxxx</pre>
+  <p>The device restarts and attaches to the Nabto Edge Basestation. Other commands:
+  <code>show</code> prints the configuration, <code>reset</code> erases it together with the
+  private key, and <code>help</code> lists all commands.</p>
+</body>
+</html>
