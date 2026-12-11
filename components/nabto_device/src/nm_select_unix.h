@@ -15,6 +15,7 @@
 extern "C" {
 #endif
 
+#define NM_SELECT_UNIX_INVALID_SOCKET (-1)
 
 struct nm_select_unix_udp_recv_wait_context {
     struct np_completion_event* completionEvent;
@@ -69,6 +70,11 @@ struct nm_select_unix {
     struct nn_llist tcpSockets;
 
     pthread_t thread;
+    // Protects the socket lists, the pending completion events of the
+    // sockets and the stopped flag. The network thread holds it while it
+    // completes operations, so the core takes it when it starts or aborts
+    // an operation. See np_completion_event.h for the contract.
+    pthread_mutex_t mutex;
     bool stopped;
 
     // This is a socket pair which is used to break out of the the select loop.
@@ -100,6 +106,9 @@ void nm_select_unix_notify_read_from_socket(struct nm_select_unix* ctx);
 bool nm_select_unix_notify_set_nonblocking(int fd);
 
 void nm_select_unix_notify(struct nm_select_unix* ctx);
+
+void nm_select_unix_lock(struct nm_select_unix* ctx);
+void nm_select_unix_unlock(struct nm_select_unix* ctx);
 
 /**
  * Get implementations for the implemented modules.

@@ -43,6 +43,7 @@ idf_component_register(
     ${ne_nn_src}
     ${ne_mbedtls_module_src}
     ${ne_tcp_tunnels_src}
+    ${ne_udp_tunnels_src}
     ${ne_communication_buffer_src}
     ${ne_unix_threads}
     ${ne_select_esp32_src}

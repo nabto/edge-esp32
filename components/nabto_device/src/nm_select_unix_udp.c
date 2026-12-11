@@ -7,7 +7,6 @@
 #include <modules/unix/nm_unix_mdns.h>
 
 #include <stdlib.h>
-#include <stdlib.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <errno.h>
@@ -74,14 +73,16 @@ np_error_code nm_select_unix_udp_create(struct np_udp* obj, struct np_udp_socket
         return NABTO_EC_OUT_OF_MEMORY;
     }
     *sock = s;
-    s->sock = -1;
+    s->sock = NM_SELECT_UNIX_INVALID_SOCKET;
 
     struct nm_select_unix* selectCtx = obj->data;
 
     s->selectCtx = selectCtx;
     s->aborted = false;
 
+    nm_select_unix_lock(selectCtx);
     nn_llist_append(&selectCtx->udpSockets, &s->udpSocketsNode, s);
+    nm_select_unix_unlock(selectCtx);
 
     // add fd to select fd set.
     nm_select_unix_notify(selectCtx);
@@ -96,9 +97,7 @@ np_error_code nm_select_unix_udp_async_bind_port_ec(struct np_udp_socket* sock, 
         return NABTO_EC_ABORTED;
     }
 
-    np_error_code ec;
-
-    ec = create_socket_any(sock);
+    np_error_code ec = create_socket_any(sock);
     if (ec != NABTO_EC_OK) {
         return ec;
     }
@@ -106,9 +105,10 @@ np_error_code nm_select_unix_udp_async_bind_port_ec(struct np_udp_socket* sock, 
     ec = bind_port(sock, port);
     if (ec != NABTO_EC_OK) {
         close(sock->sock);
+        sock->sock = NM_SELECT_UNIX_INVALID_SOCKET;
     }
 
-    return NABTO_EC_OK;
+    return ec;
 }
 
 void nm_select_unix_udp_async_bind_port(struct np_udp_socket* sock, uint16_t port, struct np_completion_event* completionEvent)
@@ -135,11 +135,7 @@ np_error_code nm_select_unix_udp_async_send_to_ec(struct np_udp_socket* sock, st
         return NABTO_EC_ABORTED;
     }
 
-    np_error_code ec = udp_send_to(sock, ep, buffer, bufferSize);
-    if (ec != NABTO_EC_OK) {
-        return ec;
-    }
-    return NABTO_EC_OK;
+    return udp_send_to(sock, ep, buffer, bufferSize);
 }
 
 void nm_select_unix_udp_async_send_to(struct np_udp_socket* sock, struct np_udp_endpoint* ep,
@@ -151,8 +147,8 @@ void nm_select_unix_udp_async_send_to(struct np_udp_socket* sock, struct np_udp_
 }
 
 
-void nm_select_unix_udp_async_recv_wait(struct np_udp_socket* sock,
-                                        struct np_completion_event* completionEvent)
+static void async_recv_wait_locked(struct np_udp_socket* sock,
+                                   struct np_completion_event* completionEvent)
 {
     if (sock->aborted) {
         NABTO_LOG_ERROR(LOG, "recv from called on aborted socket");
@@ -185,7 +181,7 @@ uint16_t nm_select_unix_udp_get_local_port(struct np_udp_socket* sock)
     return get_local_port(sock);
 }
 
-void nm_select_unix_udp_abort(struct np_udp_socket* sock)
+static void abort_locked(struct np_udp_socket* sock)
 {
     if (!sock->aborted) {
         sock->aborted = true;
@@ -218,54 +214,83 @@ void nm_select_unix_udp_handle_event(struct np_udp_socket* sock)
 
 void nm_select_unix_udp_free_socket(struct np_udp_socket* sock)
 {
+    nm_select_unix_lock(sock->selectCtx);
     nn_llist_erase_node(&sock->udpSocketsNode);
+    nm_select_unix_unlock(sock->selectCtx);
 
     nm_select_unix_udp_abort(sock);
-    shutdown(sock->sock, SHUT_RDWR);
-    close(sock->sock);
+    if (sock->sock != NM_SELECT_UNIX_INVALID_SOCKET) {
+        shutdown(sock->sock, SHUT_RDWR);
+        close(sock->sock);
+    }
     free(sock);
 }
 
 void nm_select_unix_udp_build_fd_sets(struct nm_select_unix* ctx)
 {
-    struct np_udp_socket* s;
+    struct np_udp_socket* s = NULL;
 
+    nm_select_unix_lock(ctx);
     NN_LLIST_FOREACH(s, &ctx->udpSockets)
     {
-        if (s->recv.completionEvent && s->sock != -1) {
+        if (s->recv.completionEvent && s->sock != NM_SELECT_UNIX_INVALID_SOCKET) {
             FD_SET(s->sock, &ctx->readFds);
             ctx->maxReadFd = NP_MAX(ctx->maxReadFd, s->sock);
         }
     }
+    nm_select_unix_unlock(ctx);
 }
 
 void nm_select_unix_udp_handle_select(struct nm_select_unix* ctx, int nfds)
 {
-    struct np_udp_socket* s;
+    (void)nfds;
+    struct np_udp_socket* s = NULL;
 
+    nm_select_unix_lock(ctx);
     NN_LLIST_FOREACH(s, &ctx->udpSockets)
     {
-        if (s->sock != -1 && FD_ISSET(s->sock, &ctx->readFds)) {
+        if (s->sock != NM_SELECT_UNIX_INVALID_SOCKET && FD_ISSET(s->sock, &ctx->readFds)) {
             nm_select_unix_udp_handle_event(s);
         }
     }
+    nm_select_unix_unlock(ctx);
 }
 
 
-int nonblocking_socket(int domain, int type)
+static int nonblocking_socket(int domain, int type)
 {
 #if defined(SOCK_NONBLOCK)
-    return socket(domain, type | SOCK_NONBLOCK, 0);
-#endif
-
-#ifdef F_GETFL
+    int sock = socket(domain, type | SOCK_NONBLOCK, 0);
+    if (sock == NM_SELECT_UNIX_INVALID_SOCKET) {
+        return NM_SELECT_UNIX_INVALID_SOCKET;
+    }
+#elif defined(F_GETFL)
     int sock = socket(domain, type, 0);
+    if (sock == NM_SELECT_UNIX_INVALID_SOCKET) {
+        return NM_SELECT_UNIX_INVALID_SOCKET;
+    }
 
     int flags = fcntl(sock, F_GETFL, 0);
-    if (flags == -1) flags = 0;
-    fcntl(sock, F_SETFL, flags | O_NONBLOCK);
-    return sock;
+    if (flags == -1) {
+        NABTO_LOG_ERROR(LOG, "Cannot get flags for UDP socket.");
+        close(sock);
+        return NM_SELECT_UNIX_INVALID_SOCKET;
+    }
+    if (fcntl(sock, F_SETFL, flags | O_NONBLOCK) == -1) {
+        NABTO_LOG_ERROR(LOG, "Cannot set socket to nonblocking mode.");
+        close(sock);
+        return NM_SELECT_UNIX_INVALID_SOCKET;
+    }
+#else
+    #error Cannot create a nonblocking socket.
 #endif
+    if (sock >= FD_SETSIZE) {
+        // The socket cannot be used with select.
+        NABTO_LOG_ERROR(LOG, "UDP socket fd %d is too large for select, FD_SETSIZE is %d.", sock, FD_SETSIZE);
+        close(sock);
+        return NM_SELECT_UNIX_INVALID_SOCKET;
+    }
+    return sock;
 }
 
 np_error_code udp_send_to(struct np_udp_socket* s, const struct np_udp_endpoint* ep, const uint8_t* buffer, uint16_t bufferSize)
@@ -306,23 +331,25 @@ np_error_code udp_send_to(struct np_udp_socket* s, const struct np_udp_endpoint*
 
     if (res < 0) {
         int status = errno;
-        NABTO_LOG_TRACE(LOG, "UDP returned error status (%d) %s", status, strerror(status));
         if (status == EAGAIN || status == EWOULDBLOCK) {
             // expected
             // just drop the packet and the upper layers will take care of retransmissions.
+            NABTO_LOG_TRACE(LOG, "UDP sendto returned an expected error status (%i) '%s'", status, strerror(status));
+        } else if (status == EADDRNOTAVAIL || // if we send to ipv6 scopes we do not have
+                   status == ENETUNREACH || // if we send ipv6 on a system without it.
+                   status == EAFNOSUPPORT || // if we send ipv6 on an ipv4 only socket
+                   status == EHOSTUNREACH) // lwip: no route, e.g. ipv6 on an ipv4 only network
+        {
+            NABTO_LOG_TRACE(LOG,"UDP sendto could not send the packet but the error was expected on some systems. (%i) '%s'", status, strerror(status));
         } else {
-
-            if (status == EADDRNOTAVAIL || // if we send to ipv6 scopes we do not have
-                status == ENETUNREACH || // if we send ipv6 on a system without it.
-                status == EAFNOSUPPORT || // if we send ipv6 on an ipv4 only socket
-                status == EHOSTUNREACH) // if we send ipv6 on an ipv4 only socket
-            {
-                NABTO_LOG_TRACE(LOG,"ERROR: (%i) '%s' in nm_epoll_event_send_to", (int) status, strerror(status));
-            } else {
-                NABTO_LOG_ERROR(LOG,"ERROR: (%i) '%s' in nm_epoll_event_send_to", (int) status, strerror(status));
-            }
-            return NABTO_EC_FAILED_TO_SEND_PACKET;
+            NABTO_LOG_ERROR(LOG,"UDP sendto could not send the packet. (%i) '%s'", status, strerror(status));
         }
+        // Recoverable for the caller, see np_udp.h
+        return NABTO_EC_FAILED_TO_SEND_PACKET;
+    }
+
+    if (res < (ssize_t)bufferSize) {
+        NABTO_LOG_WARN(LOG, "sendto sent less bytes than expected.");
     }
 
     return NABTO_EC_OK;
@@ -363,8 +390,10 @@ np_error_code udp_recv_from(struct np_udp_socket* sock, struct np_udp_endpoint* 
 
 np_error_code bind_port(struct np_udp_socket* s, uint16_t port)
 {
-    int status;
-
+    int status = 0;
+    if (s->sock < 0) {
+        return NABTO_EC_INVALID_ARGUMENT;
+    }
     if (s->type == NABTO_IPV6) {
         struct sockaddr_in6 si_me6;
         memset(&si_me6, 0, sizeof(si_me6));
@@ -381,13 +410,12 @@ np_error_code bind_port(struct np_udp_socket* s, uint16_t port)
         status = bind(s->sock, (struct sockaddr*)&si_me, sizeof(si_me));
     }
 
-    NABTO_LOG_TRACE(LOG, "bind returned %i", status);
-
     if (status == 0) {
         return NABTO_EC_OK;
-    } else {
-        return NABTO_EC_UDP_SOCKET_CREATION_ERROR;
     }
+    int bindErrno = errno;
+    NABTO_LOG_ERROR(LOG, "UDP bind failed. (%i) '%s'", bindErrno, strerror(bindErrno));
+    return NABTO_EC_UDP_SOCKET_CREATION_ERROR;
 }
 
 uint16_t get_local_port(struct np_udp_socket* s)
@@ -396,23 +424,30 @@ uint16_t get_local_port(struct np_udp_socket* s)
         struct sockaddr_in6 addr;
         addr.sin6_port = 0;
         socklen_t length = sizeof(struct sockaddr_in6);
-        getsockname(s->sock, (struct sockaddr*)(&addr), &length);
+        if (getsockname(s->sock, (struct sockaddr*)(&addr), &length) < 0) {
+            int err = errno;
+            NABTO_LOG_ERROR(LOG, "getsockname returned an error: '%s'", strerror(err));
+            return 0;
+        }
         return htons(addr.sin6_port);
-    } else {
-        struct sockaddr_in addr;
-        addr.sin_port = 0;
-        socklen_t length = sizeof(struct sockaddr_in);
-        getsockname(s->sock, (struct sockaddr*)(&addr), &length);
-        return htons(addr.sin_port);
     }
+    struct sockaddr_in addr;
+    addr.sin_port = 0;
+    socklen_t length = sizeof(struct sockaddr_in);
+    if (getsockname(s->sock, (struct sockaddr*)(&addr), &length) < 0) {
+        int err = errno;
+        NABTO_LOG_ERROR(LOG, "getsockname returned an error: '%s'", strerror(err));
+        return 0;
+    }
+    return htons(addr.sin_port);
 }
 
 np_error_code create_socket_any(struct np_udp_socket* s)
 {
     int sock = nonblocking_socket(AF_INET6, SOCK_DGRAM);
-    if (sock == -1) {
+    if (sock == NM_SELECT_UNIX_INVALID_SOCKET) {
         sock = nonblocking_socket(AF_INET, SOCK_DGRAM);
-        if (s->sock == -1) {
+        if (sock == NM_SELECT_UNIX_INVALID_SOCKET) {
             int e = errno;
             NABTO_LOG_ERROR(LOG, "Unable to create socket: (%i) '%s'.", e, strerror(e));
             return NABTO_EC_UDP_SOCKET_CREATION_ERROR;
@@ -428,10 +463,29 @@ np_error_code create_socket_any(struct np_udp_socket* s)
             int e = errno;
             NABTO_LOG_ERROR(LOG,"Unable to set option: (%i) '%s'.", e, strerror(e));
 
-            close(s->sock);
+            close(sock);
             return NABTO_EC_UDP_SOCKET_CREATION_ERROR;
         }
     }
     s->sock = sock;
     return NABTO_EC_OK;
+}
+
+/**
+ * The network thread completes the receive with the select lock held, so
+ * the core takes it when it starts or aborts the receive.
+ */
+void nm_select_unix_udp_async_recv_wait(struct np_udp_socket* sock,
+                                        struct np_completion_event* completionEvent)
+{
+    nm_select_unix_lock(sock->selectCtx);
+    async_recv_wait_locked(sock, completionEvent);
+    nm_select_unix_unlock(sock->selectCtx);
+}
+
+void nm_select_unix_udp_abort(struct np_udp_socket* sock)
+{
+    nm_select_unix_lock(sock->selectCtx);
+    abort_locked(sock);
+    nm_select_unix_unlock(sock->selectCtx);
 }

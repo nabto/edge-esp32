@@ -37,8 +37,12 @@ np_error_code nm_select_unix_init(struct nm_select_unix* ctx)
     nn_llist_init(&ctx->tcpSockets);
     ctx->stopped = false;
     ctx->thread = 0;
+    if (pthread_mutex_init(&ctx->mutex, NULL) != 0) {
+        return NABTO_EC_FAILED;
+    }
 
     if (!nm_select_unix_notify_init(ctx)) {
+        pthread_mutex_destroy(&ctx->mutex);
         return NABTO_EC_FAILED;
     }
 
@@ -53,6 +57,7 @@ void nm_select_unix_deinit(struct nm_select_unix* ctx)
         pthread_join(ctx->thread, NULL);
     }
     nm_select_unix_notify_deinit(ctx);
+    pthread_mutex_destroy(&ctx->mutex);
 }
 
 static size_t NETWORK_THREAD_STACK_SIZE = CONFIG_NABTO_DEVICE_NETWORK_THREAD_STACK_SIZE;
@@ -74,11 +79,13 @@ void nm_select_unix_run(struct nm_select_unix* ctx)
 
 void nm_select_unix_stop(struct nm_select_unix* ctx)
 {
-    if (ctx->stopped) {
-        return;
-    }
+    nm_select_unix_lock(ctx);
+    bool wasStopped = ctx->stopped;
     ctx->stopped = true;
-    nm_select_unix_notify(ctx);
+    nm_select_unix_unlock(ctx);
+    if (!wasStopped) {
+        nm_select_unix_notify(ctx);
+    }
 }
 
 
@@ -233,15 +240,26 @@ void* network_thread(void* data)
 {
     struct nm_select_unix* ctx = data;
     while(true) {
-        int nfds;
-
-        if (ctx->stopped) {
+        int nfds = 0;
+        nm_select_unix_lock(ctx);
+        bool stopped = ctx->stopped;
+        nm_select_unix_unlock(ctx);
+        if (stopped) {
             return NULL;
-        } else {
-            // Wait for events.
-            nfds = nm_select_unix_inf_wait(ctx);
-            nm_select_unix_read(ctx, nfds);
         }
+        // Wait for events.
+        nfds = nm_select_unix_inf_wait(ctx);
+        nm_select_unix_read(ctx, nfds);
     }
     return NULL;
+}
+
+void nm_select_unix_lock(struct nm_select_unix* ctx)
+{
+    pthread_mutex_lock(&ctx->mutex);
+}
+
+void nm_select_unix_unlock(struct nm_select_unix* ctx)
+{
+    pthread_mutex_unlock(&ctx->mutex);
 }
