@@ -55,9 +55,15 @@ struct np_tcp nm_select_unix_tcp_get_impl(struct nm_select_unix* ctx)
 
 void nm_select_unix_tcp_build_fd_sets(struct nm_select_unix* ctx)
 {
-    struct np_tcp_socket* s;
+    struct np_tcp_socket* s = NULL;
+    nm_select_unix_lock(ctx);
     NN_LLIST_FOREACH(s, &ctx->tcpSockets)
     {
+        // A socket is in the list from create, but has no fd until it is
+        // connected.
+        if (s->fd == NM_SELECT_UNIX_INVALID_SOCKET) {
+            continue;
+        }
         if (s->read.completionEvent != NULL) {
             FD_SET(s->fd, &ctx->readFds);
             ctx->maxReadFd = NP_MAX(ctx->maxReadFd, s->fd);
@@ -67,24 +73,34 @@ void nm_select_unix_tcp_build_fd_sets(struct nm_select_unix* ctx)
             ctx->maxWriteFd = NP_MAX(ctx->maxWriteFd, s->fd);
         }
     }
+    nm_select_unix_unlock(ctx);
 }
 
 void nm_select_unix_tcp_free_socket(struct np_tcp_socket* sock)
 {
+    nm_select_unix_lock(sock->selectCtx);
     nn_llist_erase_node(&sock->tcpSocketsNode);
+    nm_select_unix_unlock(sock->selectCtx);
 
     tcp_abort(sock);
-    shutdown(sock->fd, SHUT_RDWR);
-    close(sock->fd);
+    if (sock->fd != NM_SELECT_UNIX_INVALID_SOCKET) {
+        shutdown(sock->fd, SHUT_RDWR);
+        close(sock->fd);
+    }
     free(sock);
 
 }
 
 void nm_select_unix_tcp_handle_select(struct nm_select_unix* ctx, int nfds)
 {
-    struct np_tcp_socket* s;
+    (void)nfds;
+    struct np_tcp_socket* s = NULL;
+    nm_select_unix_lock(ctx);
     NN_LLIST_FOREACH(s, &ctx->tcpSockets)
     {
+        if (s->fd == NM_SELECT_UNIX_INVALID_SOCKET) {
+            continue;
+        }
         if (FD_ISSET(s->fd, &ctx->readFds)) {
             tcp_do_read(s);
         }
@@ -97,6 +113,7 @@ void nm_select_unix_tcp_handle_select(struct nm_select_unix* ctx, int nfds)
             }
         }
     }
+    nm_select_unix_unlock(ctx);
 }
 
 
@@ -107,13 +124,15 @@ np_error_code create(struct np_tcp* obj, struct np_tcp_socket** sock)
     if (s == NULL) {
         return NABTO_EC_OUT_OF_MEMORY;
     }
-    s->fd = -1;
+    s->fd = NM_SELECT_UNIX_INVALID_SOCKET;
     *sock = s;
     s->selectCtx = selectCtx;
-
-    nn_llist_append(&selectCtx->tcpSockets, &s->tcpSocketsNode, s);
-
     s->aborted = false;
+
+    nm_select_unix_lock(selectCtx);
+    nn_llist_append(&selectCtx->tcpSockets, &s->tcpSocketsNode, s);
+    nm_select_unix_unlock(selectCtx);
+
     return NABTO_EC_OK;
 }
 
@@ -144,6 +163,12 @@ np_error_code async_connect_ec(struct np_tcp_socket* sock, struct np_ip_address*
         return NABTO_EC_NOT_SUPPORTED;
     }
     if (s < 0) {
+        return NABTO_EC_UNKNOWN;
+    }
+    if (s >= FD_SETSIZE) {
+        // The socket cannot be used with select.
+        NABTO_LOG_ERROR(LOG, "TCP socket fd %d is too large for select, FD_SETSIZE is %d.", s, FD_SETSIZE);
+        close(s);
         return NABTO_EC_UNKNOWN;
     }
 
@@ -245,7 +270,7 @@ np_error_code async_connect_ec(struct np_tcp_socket* sock, struct np_ip_address*
     return NABTO_EC_AGAIN;
 }
 
-void async_connect(struct np_tcp_socket* sock, struct np_ip_address* address, uint16_t port, struct np_completion_event* completionEvent)
+static void async_connect_locked(struct np_tcp_socket* sock, struct np_ip_address* address, uint16_t port, struct np_completion_event* completionEvent)
 {
     if (sock->aborted) {
         np_completion_event_resolve(completionEvent, NABTO_EC_ABORTED);
@@ -284,6 +309,9 @@ np_error_code is_connected_ec(struct np_tcp_socket* sock)
         } else if ( err == EINPROGRESS) {
             // Wait for next event
             return NABTO_EC_AGAIN;
+        } else if (err == ECONNREFUSED) {
+            NABTO_LOG_TRACE(LOG, "Cannot connect socket %s", strerror(err));
+            return NABTO_EC_ABORTED;
         } else {
             NABTO_LOG_ERROR(LOG, "Cannot connect socket %s", strerror(err));
             return NABTO_EC_UNKNOWN;
@@ -306,16 +334,18 @@ void is_connected(struct np_tcp_socket* sock) {
 
 np_error_code tcp_do_write_ec(struct np_tcp_socket* sock)
 {
-    int sent = send(sock->fd, sock->write.data, sock->write.dataLength, MSG_NOSIGNAL);
+    ssize_t sent = send(sock->fd, sock->write.data, sock->write.dataLength, MSG_NOSIGNAL);
     if (sent < 0) {
-        if (sent == EAGAIN || sent == EWOULDBLOCK) {
+        int err = errno;
+        if (err == EAGAIN || err == EWOULDBLOCK) {
             // Wait for next event which triggers write.
             return NABTO_EC_AGAIN;
         } else {
-            return NABTO_EC_UNKNOWN;
+            NABTO_LOG_TRACE(LOG, "TCP send failed '%s'", strerror(err));
+            return NABTO_EC_FAILED;
         }
     } else {
-        sock->write.data += sent;
+        sock->write.data = (const uint8_t*)sock->write.data + sent;
         sock->write.dataLength -= sent;
         if (sock->write.dataLength > 0) {
             // Wait for next event which triggers write.
@@ -351,7 +381,7 @@ np_error_code async_write_ec(struct np_tcp_socket* sock, const void* data, size_
     return NABTO_EC_AGAIN;
 }
 
-void async_write(struct np_tcp_socket* sock, const void* data, size_t dataLength, struct np_completion_event* completionEvent)
+static void async_write_locked(struct np_tcp_socket* sock, const void* data, size_t dataLength, struct np_completion_event* completionEvent)
 {
     if (sock->aborted) {
         np_completion_event_resolve(completionEvent, NABTO_EC_ABORTED);
@@ -373,13 +403,13 @@ void async_write(struct np_tcp_socket* sock, const void* data, size_t dataLength
 
 np_error_code tcp_do_read_ec(struct np_tcp_socket* sock)
 {
-    int readen = recv(sock->fd, sock->read.buffer, sock->read.bufferSize, 0);
-    if (readen == -1) {
+    ssize_t readen = recv(sock->fd, sock->read.buffer, sock->read.bufferSize, 0);
+    if (readen < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             return NABTO_EC_AGAIN;
         } else {
             NABTO_LOG_ERROR(LOG, "recv error %s", strerror(errno));
-            return NABTO_EC_UNKNOWN;
+            return NABTO_EC_FAILED;
         }
     } else if (readen == 0) {
         return NABTO_EC_EOF;
@@ -405,7 +435,7 @@ void tcp_do_read(struct np_tcp_socket* sock)
 }
 
 
-void async_read(struct np_tcp_socket* sock, void* buffer, size_t bufferSize, size_t* readLength, struct np_completion_event* completionEvent)
+static void async_read_locked(struct np_tcp_socket* sock, void* buffer, size_t bufferSize, size_t* readLength, struct np_completion_event* completionEvent)
 {
     if (sock->aborted) {
         np_completion_event_resolve(completionEvent, NABTO_EC_ABORTED);
@@ -424,10 +454,12 @@ void async_read(struct np_tcp_socket* sock, void* buffer, size_t bufferSize, siz
 
 void tcp_shutdown(struct np_tcp_socket* sock)
 {
-    shutdown(sock->fd, SHUT_WR);
+    if (sock->fd != NM_SELECT_UNIX_INVALID_SOCKET) {
+        shutdown(sock->fd, SHUT_WR);
+    }
 }
 
-void tcp_abort(struct np_tcp_socket* sock)
+static void tcp_abort_locked(struct np_tcp_socket* sock)
 {
     if (sock->aborted) {
         return;
@@ -448,4 +480,36 @@ void tcp_abort(struct np_tcp_socket* sock)
         sock->connect.completionEvent = NULL;
         np_completion_event_resolve(ev, NABTO_EC_ABORTED);
     }
+}
+
+/**
+ * The network thread completes the operations with the select lock held,
+ * so the core takes it when it starts or aborts an operation.
+ */
+void async_connect(struct np_tcp_socket* sock, struct np_ip_address* address, uint16_t port, struct np_completion_event* completionEvent)
+{
+    nm_select_unix_lock(sock->selectCtx);
+    async_connect_locked(sock, address, port, completionEvent);
+    nm_select_unix_unlock(sock->selectCtx);
+}
+
+void async_write(struct np_tcp_socket* sock, const void* data, size_t dataLength, struct np_completion_event* completionEvent)
+{
+    nm_select_unix_lock(sock->selectCtx);
+    async_write_locked(sock, data, dataLength, completionEvent);
+    nm_select_unix_unlock(sock->selectCtx);
+}
+
+void async_read(struct np_tcp_socket* sock, void* buffer, size_t bufferSize, size_t* readLength, struct np_completion_event* completionEvent)
+{
+    nm_select_unix_lock(sock->selectCtx);
+    async_read_locked(sock, buffer, bufferSize, readLength, completionEvent);
+    nm_select_unix_unlock(sock->selectCtx);
+}
+
+void tcp_abort(struct np_tcp_socket* sock)
+{
+    nm_select_unix_lock(sock->selectCtx);
+    tcp_abort_locked(sock);
+    nm_select_unix_unlock(sock->selectCtx);
 }
